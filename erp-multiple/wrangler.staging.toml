@@ -1,0 +1,12 @@
+name = "erp-multiple-staging"
+main = "src/index.ts"
+compatibility_date = "2026-12-13"
+workers_dev = true
+[vars]
+APP_NAME = "ERP MÚLTIPLE"
+APP_TIMEZONE = "America/Hermosillo"
+[[d1_databases]]
+binding = "DB"
+database_name = "erp-multiple-staging"
+database_id = "25576c56-170d-44f7-ba4b-705ecc999e4c"
+migrations_dir = "migrations"

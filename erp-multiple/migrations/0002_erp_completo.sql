@@ -1,0 +1,57 @@
+PRAGMA foreign_keys = ON;
+-- ERP MÚLTIPLE: organización multiempresa y módulos operativos
+ALTER TABLE quotes ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE quotes ADD COLUMN parent_quote_id TEXT;
+ALTER TABLE quotes ADD COLUMN valid_until TEXT;
+ALTER TABLE customers ADD COLUMN stage TEXT NOT NULL DEFAULT 'NUEVO';
+ALTER TABLE customers ADD COLUMN source TEXT;
+ALTER TABLE products ADD COLUMN track_inventory INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE products ADD COLUMN min_stock_milli INTEGER NOT NULL DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS brands(id TEXT PRIMARY KEY,company_id TEXT NOT NULL REFERENCES companies(id),name TEXT NOT NULL,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS units(id TEXT PRIMARY KEY,company_id TEXT NOT NULL REFERENCES companies(id),name TEXT NOT NULL,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS branches(id TEXT PRIMARY KEY,company_id TEXT NOT NULL REFERENCES companies(id),name TEXT NOT NULL,city TEXT,address TEXT,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS warehouses(id TEXT PRIMARY KEY,company_id TEXT NOT NULL REFERENCES companies(id),branch_id TEXT,name TEXT NOT NULL,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS cost_centers(id TEXT PRIMARY KEY,company_id TEXT NOT NULL REFERENCES companies(id),code TEXT,name TEXT NOT NULL,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS user_companies(user_id TEXT NOT NULL REFERENCES users(id),company_id TEXT NOT NULL REFERENCES companies(id),role TEXT NOT NULL DEFAULT 'OPERATOR',PRIMARY KEY(user_id,company_id));
+CREATE TABLE IF NOT EXISTS settings(company_id TEXT NOT NULL REFERENCES companies(id),key TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(company_id,key));
+CREATE TABLE IF NOT EXISTS login_attempts(id TEXT PRIMARY KEY,email TEXT,ip TEXT,success INTEGER NOT NULL,created_at TEXT NOT NULL);
+
+CREATE TABLE IF NOT EXISTS contacts(id TEXT PRIMARY KEY,company_id TEXT NOT NULL,customer_id TEXT,name TEXT NOT NULL,phone TEXT,email TEXT,role TEXT,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS crm_opportunities(id TEXT PRIMARY KEY,company_id TEXT NOT NULL,customer_id TEXT,title TEXT NOT NULL,stage TEXT NOT NULL DEFAULT 'NUEVO',amount_cents INTEGER NOT NULL DEFAULT 0,probability INTEGER NOT NULL DEFAULT 10,expected_date TEXT,notes TEXT,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS activities(id TEXT PRIMARY KEY,company_id TEXT NOT NULL,customer_id TEXT,opportunity_id TEXT,kind TEXT NOT NULL DEFAULT 'NOTA',subject TEXT NOT NULL,due_at TEXT,done INTEGER NOT NULL DEFAULT 0,notes TEXT,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+
+CREATE TABLE IF NOT EXISTS sales_orders(id TEXT PRIMARY KEY,company_id TEXT NOT NULL,customer_id TEXT,quote_id TEXT,folio TEXT,status TEXT NOT NULL DEFAULT 'CONFIRMADA',subtotal_cents INTEGER NOT NULL DEFAULT 0,tax_cents INTEGER NOT NULL DEFAULT 0,total_cents INTEGER NOT NULL DEFAULT 0,due_date TEXT,notes TEXT,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS suppliers(id TEXT PRIMARY KEY,company_id TEXT NOT NULL,name TEXT NOT NULL,phone TEXT,email TEXT,address TEXT,tax_id TEXT,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS purchase_orders(id TEXT PRIMARY KEY,company_id TEXT NOT NULL,supplier_id TEXT,folio TEXT,status TEXT NOT NULL DEFAULT 'BORRADOR',total_cents INTEGER NOT NULL DEFAULT 0,expected_date TEXT,notes TEXT,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS purchase_items(id TEXT PRIMARY KEY,company_id TEXT NOT NULL,purchase_order_id TEXT,product_id TEXT,description TEXT NOT NULL,quantity_milli INTEGER NOT NULL DEFAULT 1000,unit_cost_cents INTEGER NOT NULL DEFAULT 0,line_total_cents INTEGER NOT NULL DEFAULT 0,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS receipts(id TEXT PRIMARY KEY,company_id TEXT NOT NULL,purchase_order_id TEXT,warehouse_id TEXT,folio TEXT,status TEXT NOT NULL DEFAULT 'RECIBIDA',total_cents INTEGER NOT NULL DEFAULT 0,notes TEXT,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+
+CREATE TABLE IF NOT EXISTS inventory_movements(id TEXT PRIMARY KEY,company_id TEXT NOT NULL,warehouse_id TEXT,product_id TEXT,kind TEXT NOT NULL,quantity_milli INTEGER NOT NULL,unit_cost_cents INTEGER NOT NULL DEFAULT 0,reference TEXT,notes TEXT,created_by TEXT,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS stock_reservations(id TEXT PRIMARY KEY,company_id TEXT NOT NULL,warehouse_id TEXT,product_id TEXT,quantity_milli INTEGER NOT NULL DEFAULT 0,reference TEXT,status TEXT NOT NULL DEFAULT 'ACTIVA',active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS transfers(id TEXT PRIMARY KEY,company_id TEXT NOT NULL,from_warehouse_id TEXT,to_warehouse_id TEXT,product_id TEXT,quantity_milli INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT 'PENDIENTE',notes TEXT,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+
+CREATE TABLE IF NOT EXISTS cash_accounts(id TEXT PRIMARY KEY,company_id TEXT NOT NULL,name TEXT NOT NULL,kind TEXT NOT NULL DEFAULT 'BANCO',balance_cents INTEGER NOT NULL DEFAULT 0,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS financial_movements(id TEXT PRIMARY KEY,company_id TEXT NOT NULL,account_id TEXT,kind TEXT NOT NULL,category TEXT,amount_cents INTEGER NOT NULL DEFAULT 0,concept TEXT NOT NULL,movement_date TEXT,reference TEXT,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS receivables(id TEXT PRIMARY KEY,company_id TEXT NOT NULL,customer_id TEXT,folio TEXT,concept TEXT NOT NULL,amount_cents INTEGER NOT NULL DEFAULT 0,paid_cents INTEGER NOT NULL DEFAULT 0,due_date TEXT,status TEXT NOT NULL DEFAULT 'PENDIENTE',active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS payables(id TEXT PRIMARY KEY,company_id TEXT NOT NULL,supplier_id TEXT,folio TEXT,concept TEXT NOT NULL,amount_cents INTEGER NOT NULL DEFAULT 0,paid_cents INTEGER NOT NULL DEFAULT 0,due_date TEXT,status TEXT NOT NULL DEFAULT 'PENDIENTE',active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS payments(id TEXT PRIMARY KEY,company_id TEXT NOT NULL,kind TEXT NOT NULL,receivable_id TEXT,payable_id TEXT,account_id TEXT,amount_cents INTEGER NOT NULL DEFAULT 0,method TEXT,reference TEXT,payment_date TEXT,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+
+CREATE TABLE IF NOT EXISTS work_orders(id TEXT PRIMARY KEY,company_id TEXT NOT NULL,customer_id TEXT,sales_order_id TEXT,folio TEXT,title TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'PENDIENTE',priority TEXT NOT NULL DEFAULT 'NORMAL',due_date TEXT,assigned_to TEXT,estimated_cents INTEGER NOT NULL DEFAULT 0,actual_cents INTEGER NOT NULL DEFAULT 0,notes TEXT,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS bom_items(id TEXT PRIMARY KEY,company_id TEXT NOT NULL,product_id TEXT,component_id TEXT,description TEXT NOT NULL,quantity_milli INTEGER NOT NULL DEFAULT 1000,unit_cost_cents INTEGER NOT NULL DEFAULT 0,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS production_orders(id TEXT PRIMARY KEY,company_id TEXT NOT NULL,product_id TEXT,warehouse_id TEXT,folio TEXT,status TEXT NOT NULL DEFAULT 'PLANEADA',quantity_milli INTEGER NOT NULL DEFAULT 1000,due_date TEXT,notes TEXT,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY,company_id TEXT NOT NULL,customer_id TEXT,name TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'ACTIVO',budget_cents INTEGER NOT NULL DEFAULT 0,actual_cents INTEGER NOT NULL DEFAULT 0,progress INTEGER NOT NULL DEFAULT 0,start_date TEXT,end_date TEXT,notes TEXT,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS project_tasks(id TEXT PRIMARY KEY,company_id TEXT NOT NULL,project_id TEXT,title TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'PENDIENTE',assigned_to TEXT,due_date TEXT,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS employees(id TEXT PRIMARY KEY,company_id TEXT NOT NULL,name TEXT NOT NULL,role TEXT,phone TEXT,salary_cents INTEGER NOT NULL DEFAULT 0,commission_bps INTEGER NOT NULL DEFAULT 0,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS commissions(id TEXT PRIMARY KEY,company_id TEXT NOT NULL,employee_id TEXT,concept TEXT NOT NULL,base_cents INTEGER NOT NULL DEFAULT 0,rate_bps INTEGER NOT NULL DEFAULT 0,amount_cents INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT 'PENDIENTE',active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+
+CREATE TABLE IF NOT EXISTS se_services(id TEXT PRIMARY KEY,company_id TEXT NOT NULL,customer_id TEXT,collaborator TEXT,city TEXT,service TEXT NOT NULL,kind TEXT NOT NULL DEFAULT 'SERVICIO',amount_cents INTEGER NOT NULL DEFAULT 0,commission_bps INTEGER NOT NULL DEFAULT 2500,commission_cents INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT 'NUEVO',notes TEXT,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS radar_opportunities(id TEXT PRIMARY KEY,company_id TEXT NOT NULL,title TEXT NOT NULL,url TEXT,asking_cents INTEGER NOT NULL DEFAULT 0,offer_cents INTEGER NOT NULL DEFAULT 0,cap_cents INTEGER NOT NULL DEFAULT 0,resale_cents INTEGER NOT NULL DEFAULT 0,profit_cents INTEGER NOT NULL DEFAULT 0,margin_bps INTEGER NOT NULL DEFAULT 0,score INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT 'PENDIENTE',notes TEXT,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS approvals(id TEXT PRIMARY KEY,company_id TEXT NOT NULL,kind TEXT NOT NULL,title TEXT NOT NULL,amount_cents INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT 'PENDIENTE',requested_by TEXT,decided_by TEXT,notes TEXT,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+
+CREATE INDEX IF NOT EXISTS idx_mov_company ON inventory_movements(company_id,product_id,warehouse_id);
+CREATE INDEX IF NOT EXISTS idx_fin_company ON financial_movements(company_id,movement_date);
+CREATE INDEX IF NOT EXISTS idx_crm_company ON crm_opportunities(company_id,stage);
+CREATE INDEX IF NOT EXISTS idx_wo_company ON work_orders(company_id,status);
+CREATE INDEX IF NOT EXISTS idx_recv_company ON receivables(company_id,status,due_date);
+CREATE INDEX IF NOT EXISTS idx_pay_company ON payables(company_id,status,due_date);
