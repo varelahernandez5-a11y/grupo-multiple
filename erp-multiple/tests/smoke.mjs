@@ -23,7 +23,10 @@ const wh = await call("/api/v1/warehouses");
 const quote = await post("/api/v1/quotes", { customer_id: cust.id, description: "Puerta principal", quantity: 1, unit_price: 8000, tax_rate: 16 }, 201);
 console.log("cotización total_cents:", quote.total_cents, "(esperado 928000)");
 await post(`/api/v1/quotes/${quote.id}/version`, {}, 201);
+await post(`/api/v1/quotes/${quote.id}/convert`, {}, 409); // sin aprobar: no convierte
+await post(`/api/v1/quotes/${quote.id}/approve`, {});
 const conv = await post(`/api/v1/quotes/${quote.id}/convert`, {}, 201);
+await post(`/api/v1/quotes/${quote.id}/convert`, {}, 409); // doble conversión bloqueada
 await post("/api/v1/opportunities", { title: "Oportunidad smoke", customer_id: cust.id, amount: 15000, stage: "COTIZACIÓN" }, 201);
 const sup = await post("/api/v1/suppliers", { name: "Proveedor Smoke" }, 201);
 const po = await post("/api/v1/purchase-orders", { supplier_id: sup.id, total: 4500, status: "APROBADA" }, 201);
@@ -41,5 +44,51 @@ const recv = await call("/api/v1/receivables");
 if (recv.items[0]) await post("/api/v1/payments", { kind: "COBRO", receivable_id: recv.items[0].id, amount: 1000, method: "Transferencia" }, 201);
 await call("/api/v1/customers/export.csv");
 await call("/api/v1/audit");
+
+// ---- Seguridad / permisos / aislamiento ----
+async function raw(path, opts = {}, expect = 200) {
+  const r = await fetch(BASE + path, { ...opts, headers: { "Content-Type": "application/json", ...(opts.headers || {}) } });
+  const ok = r.status === expect; console.log(`${ok ? "PASS" : "FAIL"} RAW ${opts.method || "GET"} ${path} -> ${r.status}${ok ? "" : " esperado " + expect}`);
+  ok ? pass++ : fail++; return r;
+}
+await raw("/api/v1/customers", {}, 401); // sin sesión
+await raw("/api/v1/customers", { method: "POST", headers: { Cookie: cookie }, body: JSON.stringify({ name: "CSRF" }) }, 403); // sin X-ERP-Request
+await raw("/api/v1/customers", { method: "POST", headers: { Cookie: cookie, "X-ERP-Request": "1", Origin: "https://evil.example" }, body: JSON.stringify({ name: "CSRF2" }) }, 403);
+await call("/api/v1/customers", { headers: { "X-Company-Id": "00000000-0000-4000-8000-000000000000" } }, 403); // empresa no asignada
+await raw("/api/v1/setup", { method: "POST", headers: { "x-bootstrap-key": "wrong", "X-ERP-Request": "1" }, body: "{}" }, 401);
+await post("/api/v1/payments", { kind: "COBRO", amount: -50 }, 400); // pago negativo
+await post("/api/v1/customers", { name: "=2+5 formula", stage: "NUEVO" }, 201);
+const csvRes = await raw("/api/v1/customers/export.csv", { headers: { Cookie: cookie, "X-Company-Id": company } });
+const csvText = await csvRes.text();
+const csvOk = csvText.includes("'=2+5"); console.log(`${csvOk ? "PASS" : "FAIL"} CSV formula injection neutralizada`); csvOk ? pass++ : fail++;
+// PATCH parcial no resetea precio
+await call(`/api/v1/products/${prod.id}`, { method: "PATCH", body: JSON.stringify({ name: "Puerta smoke 2" }) });
+const prods = await call("/api/v1/products");
+const priceOk = prods.items.find(x => x.id === prod.id)?.price_cents === 800000;
+console.log(`${priceOk ? "PASS" : "FAIL"} PATCH parcial conserva precio`); priceOk ? pass++ : fail++;
+// FK de otra empresa rechazada
+const otherCompany = me.companies.find(c => c.id !== company);
+const savedCompany = company; company = otherCompany.id;
+const foreignCust = await post("/api/v1/customers", { name: "Cliente otra empresa" }, 201);
+company = savedCompany;
+await post("/api/v1/opportunities", { title: "Cruce empresas", customer_id: foreignCust.id, amount: 100 }, 400);
+// VIEWER solo lectura + OPERATOR no decide aprobaciones
+await post("/api/v1/users", { email: "viewer@smoke.local", full_name: "Viewer Smoke", password: "contrasena-viewer-14+", role: "VIEWER" }, 201);
+await post("/api/v1/users", { email: "operator@smoke.local", full_name: "Operator Smoke", password: "contrasena-operator-14+", role: "OPERATOR" }, 201);
+const adminCookie = cookie;
+await post("/api/v1/auth/login", { email: "viewer@smoke.local", password: "contrasena-viewer-14+" });
+await call("/api/v1/customers");
+await post("/api/v1/customers", { name: "Viewer no debe" }, 403);
+await call("/api/v1/users", {}, 403);
+await post("/api/v1/auth/login", { email: "operator@smoke.local", password: "contrasena-operator-14+" });
+const appr = await post("/api/v1/approvals", { kind: "PAGO", title: "Pago operador", amount: 100, status: "APROBADA" }, 201);
+await call(`/api/v1/approvals/${appr.id}`, { method: "PATCH", body: JSON.stringify({ status: "APROBADA" }) }, 403);
+cookie = adminCookie;
+const apprList = await call("/api/v1/approvals");
+const forced = apprList.items.find(x => x.id === appr.id)?.status === "PENDIENTE";
+console.log(`${forced ? "PASS" : "FAIL"} aprobación de operador nace PENDIENTE`); forced ? pass++ : fail++;
+// Rate limit login por correo
+for (let i = 0; i < 8; i++) await raw("/api/v1/auth/login", { method: "POST", headers: { "X-ERP-Request": "1" }, body: JSON.stringify({ email: "nadie@smoke.local", password: "x" }) }, 401);
+await raw("/api/v1/auth/login", { method: "POST", headers: { "X-ERP-Request": "1" }, body: JSON.stringify({ email: "nadie@smoke.local", password: "x" }) }, 429);
 console.log(`\nRESULTADO: ${pass} PASS, ${fail} FAIL`);
 process.exit(fail ? 1 : 0);
