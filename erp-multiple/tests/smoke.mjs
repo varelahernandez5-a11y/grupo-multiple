@@ -87,6 +87,44 @@ cookie = adminCookie;
 const apprList = await call("/api/v1/approvals");
 const forced = apprList.items.find(x => x.id === appr.id)?.status === "PENDIENTE";
 console.log(`${forced ? "PASS" : "FAIL"} aprobación de operador nace PENDIENTE`); forced ? pass++ : fail++;
+// ---- P0 Codex: fuga cruzada entre empresas ----
+const custList = await call("/api/v1/customers");
+const noForeign = !custList.items.some(x => x.id === foreignCust.id);
+console.log(`${noForeign ? "PASS" : "FAIL"} lista no filtra cliente de otra empresa`); noForeign ? pass++ : fail++;
+await call(`/api/v1/customers/${foreignCust.id}`, { method: "PATCH", body: JSON.stringify({ name: "Hack" }) }, 404);
+await call(`/api/v1/customers/${foreignCust.id}`, { method: "DELETE" }, 404);
+await post("/api/v1/quotes", { customer_id: foreignCust.id, description: "Cruce", quantity: 1, unit_price: 100 }, 400);
+company = otherCompany.id;
+const foreignRecv = await post("/api/v1/receivables", { customer_id: foreignCust.id, concept: "CxC otra empresa", amount: 500 }, 201);
+company = savedCompany;
+await post("/api/v1/payments", { kind: "COBRO", receivable_id: foreignRecv.id, amount: 100 }, 400);
+const expRes = await raw("/api/v1/customers/export.csv", { headers: { Cookie: cookie, "X-Company-Id": company } });
+const expText = await expRes.text();
+const expOk = !expText.includes("Cliente otra empresa");
+console.log(`${expOk ? "PASS" : "FAIL"} export CSV sin fuga cruzada`); expOk ? pass++ : fail++;
+// SKU duplicado misma empresa 409; otra empresa permitido
+await post("/api/v1/products", { name: "Duplicado SKU", sku: "SMK-1", price: 10 }, 409);
+company = otherCompany.id;
+await post("/api/v1/products", { name: "Mismo SKU otra empresa", sku: "SMK-1", price: 10 }, 201);
+company = savedCompany;
+// Idempotencia cobros: replay mismo id, saldo una sola vez, cuerpo distinto 409
+const recv2 = await post("/api/v1/receivables", { customer_id: cust.id, concept: "CxC idempotencia", amount: 300 }, 201);
+const idemBody = { kind: "COBRO", receivable_id: recv2.id, amount: 300, method: "Transferencia" };
+const pay1 = await call("/api/v1/payments", { method: "POST", headers: { "Idempotency-Key": "smoke-idem-1" }, body: JSON.stringify(idemBody) }, 201);
+const pay2 = await call("/api/v1/payments", { method: "POST", headers: { "Idempotency-Key": "smoke-idem-1" }, body: JSON.stringify(idemBody) }, 201);
+const idemOk = pay1.id === pay2.id;
+console.log(`${idemOk ? "PASS" : "FAIL"} idempotencia replay mismo pago`); idemOk ? pass++ : fail++;
+await call("/api/v1/payments", { method: "POST", headers: { "Idempotency-Key": "smoke-idem-1" }, body: JSON.stringify({ ...idemBody, amount: 100 }) }, 409);
+const recvList = await call("/api/v1/receivables");
+const paidOnce = recvList.items.find(x => x.id === recv2.id)?.paid_cents === 30000;
+console.log(`${paidOnce ? "PASS" : "FAIL"} cobro aplicado una sola vez`); paidOnce ? pass++ : fail++;
+// request_id en respuesta y auditoría
+const healthRes = await raw("/api/health");
+const ridOk = !!healthRes.headers.get("x-request-id");
+console.log(`${ridOk ? "PASS" : "FAIL"} header x-request-id presente`); ridOk ? pass++ : fail++;
+const auditList = await call("/api/v1/audit");
+const auditRid = auditList.items.some(x => x.request_id);
+console.log(`${auditRid ? "PASS" : "FAIL"} auditoría guarda request_id`); auditRid ? pass++ : fail++;
 // Rate limit login por correo
 for (let i = 0; i < 8; i++) await raw("/api/v1/auth/login", { method: "POST", headers: { "X-ERP-Request": "1" }, body: JSON.stringify({ email: "nadie@smoke.local", password: "x" }) }, 401);
 await raw("/api/v1/auth/login", { method: "POST", headers: { "X-ERP-Request": "1" }, body: JSON.stringify({ email: "nadie@smoke.local", password: "x" }) }, 429);

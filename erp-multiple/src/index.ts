@@ -24,8 +24,8 @@ async function companiesFor(env: Env, user: User): Promise<any[]> {
   if (user.role === "SUPER_ADMIN") return ((await env.DB.prepare("SELECT id,name,currency,timezone FROM companies WHERE active=1 ORDER BY name").all()).results as any[]).map(c => ({ ...c, role: "SUPER_ADMIN" }));
   return (await env.DB.prepare(`SELECT c.id,c.name,c.currency,c.timezone,uc.role FROM companies c JOIN user_companies uc ON uc.company_id=c.id WHERE uc.user_id=? AND c.active=1 ORDER BY c.name`).bind(user.id).all()).results as any[];
 }
-async function audit(env: Env, companyId: string, user: User, action: string, entity: string, id: string | null, details: unknown = {}) {
-  await env.DB.prepare("INSERT INTO audit_log(id,company_id,actor_user_id,action,entity_type,entity_id,details_json,created_at) VALUES(?,?,?,?,?,?,?,?)").bind(uuid(), companyId, user.id, action, entity, id, JSON.stringify(details), now()).run();
+async function audit(env: Env, companyId: string, user: User, action: string, entity: string, id: string | null, details: unknown = {}, requestId = "") {
+  await env.DB.prepare("INSERT INTO audit_log(id,company_id,actor_user_id,action,entity_type,entity_id,details_json,created_at,request_id) VALUES(?,?,?,?,?,?,?,?,?)").bind(uuid(), companyId, user.id, action, entity, id, JSON.stringify(details), now(), requestId || null).run();
 }
 async function folio(env: Env, companyId: string, key: string, prefix: string) {
   const row: any = await env.DB.prepare("INSERT INTO sequences(company_id,sequence_key,next_value) VALUES(?,?,2) ON CONFLICT(company_id,sequence_key) DO UPDATE SET next_value=next_value+1 RETURNING next_value").bind(companyId, key).first();
@@ -52,11 +52,18 @@ function mapInput(key: string, b: any, partial = false) {
 }
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
+    const requestId = req.headers.get("X-Request-Id")?.slice(0, 80) || uuid();
+    const res = await handle(req, env, requestId);
+    const headers = new Headers(res.headers); headers.set("x-request-id", requestId);
+    return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+  },
+};
+async function handle(req: Request, env: Env, requestId: string): Promise<Response> {
     const url = new URL(req.url); const path = url.pathname;
     try {
       if (req.method === "GET" && (path === "/" || path === "/index.html"))
         return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "same-origin", "x-frame-options": "DENY", "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'" } });
-      if (path === "/api/health") return json({ ok: true, app: env.APP_NAME || "ERP MÚLTIPLE", time: now(), timezone: env.APP_TIMEZONE || "America/Hermosillo" });
+      if (path === "/api/health") return json({ ok: true, app: env.APP_NAME || "ERP MÚLTIPLE", time: now(), timezone: env.APP_TIMEZONE || "America/Hermosillo", request_id: requestId });
       if (path.startsWith("/api/v1/") && req.method !== "GET") {
         if (req.headers.get("X-ERP-Request") !== "1") return json({ error: "Solicitud no válida (CSRF)" }, 403);
         const origin = req.headers.get("Origin");
@@ -161,7 +168,7 @@ export default {
         for (const r of rows) { const res: any = await env.DB.prepare("SELECT COALESCE(SUM(quantity_milli),0) n FROM stock_reservations WHERE company_id=? AND product_id IS ? AND warehouse_id IS ? AND status='ACTIVA' AND active=1").bind(companyId, r.product_id, r.warehouse_id).first(); r.reserved_milli = res?.n || 0; }
         return json({ items: rows });
       }
-      if (path === "/api/v1/audit") return json({ items: (await env.DB.prepare("SELECT id,action,entity_type,entity_id,created_at FROM audit_log WHERE company_id=? ORDER BY created_at DESC LIMIT 200").bind(companyId).all()).results });
+      if (path === "/api/v1/audit") return json({ items: (await env.DB.prepare("SELECT id,action,entity_type,entity_id,created_at,request_id FROM audit_log WHERE company_id=? ORDER BY created_at DESC LIMIT 200").bind(companyId).all()).results });
       if (path === "/api/v1/users" && req.method === "GET") {
         if (!adminOnly()) return json({ error: "Solo administradores ven usuarios" }, 403);
         const rows = user.role === "SUPER_ADMIN"
@@ -178,7 +185,7 @@ export default {
         const id = uuid(), salt = uuid();
         await env.DB.prepare("INSERT INTO users(id,company_id,email,full_name,password_hash,password_salt,role,created_at) VALUES(?,?,?,?,?,?,?,?)").bind(id, companyId, String(b.email).toLowerCase(), String(b.full_name), await pwHash(String(b.password), salt), salt, role, now()).run();
         await env.DB.prepare("INSERT INTO user_companies(user_id,company_id,role) VALUES(?,?,?)").bind(id, companyId, role).run();
-        await audit(env, companyId, user, "CREATE", "user", id, { role });
+        await audit(env, companyId, user, "CREATE", "user", id, { role }, requestId);
         return json({ id, ok: true }, 201);
       }
       if (path === "/api/v1/quotes" && req.method === "GET")
@@ -195,20 +202,20 @@ export default {
         await env.DB.batch([
           env.DB.prepare("INSERT INTO quotes(id,company_id,customer_id,folio,status,subtotal_cents,discount_cents,tax_rate_bps,tax_cents,total_cents,valid_until,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(id, companyId, b.customer_id, f, "BORRADOR", subtotal, 0, taxBps, tax, total, b.valid_until || null, user.id, stamp, stamp),
           env.DB.prepare("INSERT INTO quote_items(id,quote_id,description,quantity_milli,unit_price_cents,line_total_cents) VALUES(?,?,?,?,?,?)").bind(uuid(), id, desc, qtyM, unit, subtotal)]);
-        await audit(env, companyId, user, "CREATE", "quote", id, { folio: f, total });
+        await audit(env, companyId, user, "CREATE", "quote", id, { folio: f, total }, requestId);
         return json({ id, folio: f, total_cents: total }, 201);
       }
       const qm = path.match(/^\/api\/v1\/quotes\/([^/]+)\/(version|convert|approve)$/);
       if (qm && req.method === "POST") {
         const q: any = await env.DB.prepare("SELECT * FROM quotes WHERE id=? AND company_id=?").bind(qm[1], companyId).first();
         if (!q) return json({ error: "Cotización no encontrada" }, 404);
-        if (qm[2] === "approve") { if (!adminOnly()) return json({ error: "Solo administradores aprueban cotizaciones" }, 403); if (q.status !== "BORRADOR") return json({ error: "Solo se aprueba una cotización en borrador" }, 409); await env.DB.prepare("UPDATE quotes SET status='APROBADA',updated_at=? WHERE id=? AND company_id=?").bind(now(), q.id, companyId).run(); await audit(env, companyId, user, "APPROVE", "quote", q.id); return json({ ok: true, status: "APROBADA" }); }
+        if (qm[2] === "approve") { if (!adminOnly()) return json({ error: "Solo administradores aprueban cotizaciones" }, 403); if (q.status !== "BORRADOR") return json({ error: "Solo se aprueba una cotización en borrador" }, 409); await env.DB.prepare("UPDATE quotes SET status='APROBADA',updated_at=? WHERE id=? AND company_id=?").bind(now(), q.id, companyId).run(); await audit(env, companyId, user, "APPROVE", "quote", q.id, {}, requestId); return json({ ok: true, status: "APROBADA" }); }
         if (qm[2] === "version") {
           const items = (await env.DB.prepare("SELECT * FROM quote_items WHERE quote_id=?").bind(q.id).all()).results as any[];
           const id = uuid(), stamp = now(), f = await folio(env, companyId, "QUOTE", "COT");
           const stmts = [env.DB.prepare("INSERT INTO quotes(id,company_id,customer_id,folio,status,subtotal_cents,discount_cents,tax_rate_bps,tax_cents,total_cents,version,parent_quote_id,valid_until,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(id, companyId, q.customer_id, f, "BORRADOR", q.subtotal_cents, q.discount_cents, q.tax_rate_bps, q.tax_cents, q.total_cents, (q.version || 1) + 1, q.id, q.valid_until, user.id, stamp, stamp)];
           for (const it of items) stmts.push(env.DB.prepare("INSERT INTO quote_items(id,quote_id,description,quantity_milli,unit_price_cents,line_total_cents) VALUES(?,?,?,?,?,?)").bind(uuid(), id, it.description, it.quantity_milli, it.unit_price_cents, it.line_total_cents));
-          await env.DB.batch(stmts); await audit(env, companyId, user, "VERSION", "quote", id, { parent: q.id });
+          await env.DB.batch(stmts); await audit(env, companyId, user, "VERSION", "quote", id, { parent: q.id }, requestId);
           return json({ id, folio: f, version: (q.version || 1) + 1 }, 201);
         }
         if (q.status !== "APROBADA") return json({ error: "Solo se convierte una cotización aprobada (evita duplicados)" }, 409);
@@ -217,7 +224,7 @@ export default {
           env.DB.prepare("INSERT INTO sales_orders(id,company_id,customer_id,quote_id,folio,status,subtotal_cents,tax_cents,total_cents,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)").bind(oid, companyId, q.customer_id, q.id, f, "CONFIRMADA", q.subtotal_cents, q.tax_cents, q.total_cents, stamp, stamp),
           env.DB.prepare("UPDATE quotes SET status='CONVERTIDA',updated_at=? WHERE id=?").bind(stamp, q.id),
           env.DB.prepare("INSERT INTO receivables(id,company_id,customer_id,folio,concept,amount_cents,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)").bind(uuid(), companyId, q.customer_id, f, "Pedido " + f, q.total_cents, "PENDIENTE", stamp, stamp)]);
-        await audit(env, companyId, user, "CONVERT", "quote", q.id, { order: oid, folio: f });
+        await audit(env, companyId, user, "CONVERT", "quote", q.id, { order: oid, folio: f }, requestId);
         return json({ order_id: oid, folio: f, total_cents: q.total_cents }, 201);
       }
       const parts = path.split("/").filter(Boolean);
@@ -243,6 +250,15 @@ export default {
         }
         if (req.method === "POST" && !parts[3]) {
           const b = await body(req);
+          const idemKey = key === "payments" ? (req.headers.get("Idempotency-Key") || "").slice(0, 128) : "";
+          const idemHash = idemKey ? await sha256(JSON.stringify(b)) : "";
+          if (idemKey) {
+            const prev: any = await env.DB.prepare("SELECT * FROM idempotency_keys WHERE company_id=? AND endpoint=? AND idem_key=?").bind(companyId, key, idemKey).first();
+            if (prev) {
+              if (prev.request_hash !== idemHash) return json({ error: "Idempotency-Key ya usado con otro cuerpo", request_id: requestId }, 409);
+              return new Response(prev.response_json, { status: prev.response_status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "idempotent-replay": "1" } });
+            }
+          }
           if (isCompanies) {
             if (user.role !== "SUPER_ADMIN") return json({ error: "Solo SUPER_ADMIN crea empresas" }, 403);
             if (!String(b.name || "").trim()) return json({ error: "Nombre obligatorio" }, 400);
@@ -250,7 +266,7 @@ export default {
             const id = uuid(), stamp = now();
             await env.DB.prepare("INSERT INTO companies(id,group_id,name,legal_name,currency,timezone,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)").bind(id, g.id, String(b.name).trim(), b.legal_name || null, "MXN", "America/Hermosillo", stamp, stamp).run();
             await env.DB.prepare("INSERT INTO user_companies(user_id,company_id,role) VALUES(?,?,?)").bind(user.id, id, "SUPER_ADMIN").run();
-            await audit(env, id, user, "CREATE", "company", id);
+            await audit(env, id, user, "CREATE", "company", id, {}, requestId);
             return json({ id, ok: true }, 201);
           }
           const data = mapInput(key, b);
@@ -271,8 +287,10 @@ export default {
           if (key === "transfers" && data.status === "COMPLETADO") await applyTransfer(env, companyId, user, data);
           if (key === "receipts") await applyReceipt(env, companyId, user, id, data);
           if (key === "production-orders" && data.status === "TERMINADA") await applyProduction(env, companyId, user, data);
-          await audit(env, companyId, user, "CREATE", key, id);
-          return json({ id, ok: true, folio: data.folio || undefined }, 201);
+          await audit(env, companyId, user, "CREATE", key, id, {}, requestId);
+          const respBody = { id, ok: true, folio: data.folio || undefined };
+          if (idemKey) await env.DB.prepare("INSERT OR IGNORE INTO idempotency_keys(id,company_id,actor_user_id,endpoint,idem_key,request_hash,response_json,response_status,resource_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)").bind(uuid(), companyId, user.id, key, idemKey, idemHash, JSON.stringify(respBody), 201, id, now()).run();
+          return json(respBody, 201);
         }
         if ((req.method === "PATCH" || req.method === "DELETE") && parts[3]) {
           if (isCompanies) return json({ error: "Empresas no se borran desde API" }, 400);
@@ -280,7 +298,7 @@ export default {
           if (!existing) return json({ error: "No encontrado en esta empresa" }, 404);
           if (req.method === "DELETE") { if (key === "payments") return json({ error: "Un pago/cobro no se borra: registra reversa con aprobación" }, 409);
             if (["financial-movements","cash-accounts","receivables","payables","approvals","employees"].includes(key) && !adminOnly()) return json({ error: "Solo administradores eliminan registros sensibles" }, 403);
-            await env.DB.prepare(`UPDATE ${r.table} SET active=0,updated_at=? WHERE id=?`).bind(now(), parts[3]).run(); await audit(env, companyId, user, "DELETE", key, parts[3]); return json({ ok: true }); }
+            await env.DB.prepare(`UPDATE ${r.table} SET active=0,updated_at=? WHERE id=?`).bind(now(), parts[3]).run(); await audit(env, companyId, user, "DELETE", key, parts[3], {}, requestId); return json({ ok: true }); }
           const data = mapInput(key, await body(req), true); const keys = Object.keys(data);
           const fkErr2 = await validateFks(env, companyId, data); if (fkErr2) return json({ error: fkErr2 }, 400);
           if (key === "approvals" && data.status !== undefined && data.status !== existing.status) { if (!adminOnly()) return json({ error: "Solo administradores deciden aprobaciones" }, 403); data.decided_by = user.id; if (!keys.includes("decided_by")) keys.push("decided_by"); }
@@ -289,20 +307,20 @@ export default {
           await env.DB.prepare(`UPDATE ${r.table} SET ${keys.map(k => k + "=?").join(",")},updated_at=? WHERE id=? AND company_id=?`).bind(...keys.map(k => data[k]), now(), parts[3], companyId).run();
           if (key === "transfers" && data.status === "COMPLETADO" && existing.status !== "COMPLETADO") await applyTransfer(env, companyId, user, { ...existing, ...data });
           if (key === "production-orders" && data.status === "TERMINADA" && existing.status !== "TERMINADA") await applyProduction(env, companyId, user, { ...existing, ...data });
-          await audit(env, companyId, user, "UPDATE", key, parts[3], Object.fromEntries(Object.entries(data).filter(([k]) => !["tax_id"].includes(k))));
+          await audit(env, companyId, user, "UPDATE", key, parts[3], Object.fromEntries(Object.entries(data).filter(([k]) => !["tax_id"].includes(k))), requestId);
           return json({ ok: true });
         }
       }
       return json({ error: "Endpoint no encontrado" }, 404);
     } catch (e: any) {
       const msg = String(e?.message || e);
+      if (msg.includes("CHECK ")) return json({ error: msg }, 400);
       if (msg.includes("UNIQUE constraint")) return json({ error: "Registro duplicado (correo o folio ya existe)" }, 409);
       if (/no válido|no puede|demasiado|Importe|Cantidad|Valor|Número|Texto/.test(msg)) return json({ error: msg }, 400);
-      console.error("ERP error:", msg);
-      return json({ error: "Error interno" }, 500);
+      console.error("ERP error", requestId, req.method, path, msg);
+      return json({ error: "Error interno", request_id: requestId }, 500);
     }
-  },
-};
+}
 async function applyPayment(env: Env, companyId: string, d: any) {
   const amount = Number(d.amount_cents || 0); if (!amount) return;
   if (d.kind === "COBRO" && d.receivable_id) await env.DB.prepare("UPDATE receivables SET paid_cents=paid_cents+?,status=CASE WHEN paid_cents+?>=amount_cents THEN 'PAGADA' ELSE 'PARCIAL' END,updated_at=? WHERE id=? AND company_id=?").bind(amount, amount, now(), d.receivable_id, companyId).run();
