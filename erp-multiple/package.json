@@ -1,0 +1,21 @@
+{
+  "name": "erp-multiple",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "typecheck": "tsc --noEmit",
+    "deploy": "wrangler deploy",
+    "db:local": "wrangler d1 migrations apply erp-multiple --local",
+    "db:remote": "wrangler d1 migrations apply erp-multiple --remote",
+    "test": "node tests/smoke.mjs",
+    "db:staging": "wrangler d1 migrations apply erp-multiple-staging --remote --config wrangler.staging.toml",
+    "deploy:staging": "wrangler deploy --config wrangler.staging.toml"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4",
+    "typescript": "^5",
+    "wrangler": "^4"
+  }
+}
