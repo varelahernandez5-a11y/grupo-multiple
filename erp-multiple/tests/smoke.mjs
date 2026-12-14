@@ -133,5 +133,18 @@ console.log(`${auditRid ? "PASS" : "FAIL"} auditoría guarda request_id`); audit
 // Rate limit login por correo
 for (let i = 0; i < 8; i++) await raw("/api/v1/auth/login", { method: "POST", headers: { "X-ERP-Request": "1" }, body: JSON.stringify({ email: "nadie@smoke.local", password: "x" }) }, 401);
 await raw("/api/v1/auth/login", { method: "POST", headers: { "X-ERP-Request": "1" }, body: JSON.stringify({ email: "nadie@smoke.local", password: "x" }) }, 429);
+// Agentes/skills + automodificación controlada (2026-12-13)
+const agents = await call("/api/v1/agents/catalog");
+const agentsOk = agents.roles?.length >= 20 && agents.hard_guards?.length >= 5 && agents.self_improvement?.length === 7;
+console.log(`${agentsOk ? "PASS" : "FAIL"} catálogo agentes ${agents.roles?.length} roles + guardas + automejora`); agentsOk ? pass++ : fail++;
+const routeRadar = await post("/api/v1/agents/route", { task: "ofertas marketplace reventa" });
+const radarOk = routeRadar.role === "radar" && routeRadar.decision === "PREPARAR_Y_PEDIR_EDGAR";
+console.log(`${radarOk ? "PASS" : "FAIL"} ruta RADAR exige Edgar por dinero`); radarOk ? pass++ : fail++;
+const routeRelevo = await post("/api/v1/agents/route", { task: "contestar cliente herrería", relevo: true });
+const relevoOk = routeRelevo.decision === "SOLO_REPORTAR";
+console.log(`${relevoOk ? "PASS" : "FAIL"} ruta relevo solo reporta`); relevoOk ? pass++ : fail++;
+const routeProd = await post("/api/v1/agents/route", { task: "subir código erp a producción", production: true });
+const prodOk = routeProd.decision === "STAGING_Y_PEDIR_EDGAR";
+console.log(`${prodOk ? "PASS" : "FAIL"} ruta producción exige Edgar`); prodOk ? pass++ : fail++;
 console.log(`\nRESULTADO: ${pass} PASS, ${fail} FAIL`);
 process.exit(fail ? 1 : 0);

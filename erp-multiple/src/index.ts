@@ -1,4 +1,5 @@
 import { RESOURCES, INITIAL_BRANDS } from "./modules";
+import { AGENTS_DOC, routeTask } from "./agents";
 import { html } from "./ui";
 interface Env { DB: D1Database; BOOTSTRAP_KEY?: string; APP_NAME?: string; APP_TIMEZONE?: string }
 type User = { id: string; company_id: string; email: string; full_name: string; role: string };
@@ -130,6 +131,13 @@ async function handle(req: Request, env: Env, requestId: string): Promise<Respon
       const adminOnly = () => effectiveRole === "SUPER_ADMIN" || effectiveRole === "COMPANY_ADMIN";
       if (path === "/api/v1/auth/me") return json({ user, company: companies.find(c => c.id === companyId), companies });
       if (path === "/api/v1/meta") return json({ resources: RESOURCES, brands: INITIAL_BRANDS });
+      if (path === "/api/v1/agents/catalog" && req.method === "GET") return json(AGENTS_DOC);
+      if (path === "/api/v1/agents/route" && req.method === "POST") {
+        const b = await body(req);
+        const routed = routeTask(String(b.task || ""), { relevo: !!b.relevo, money: !!b.money, production: !!b.production });
+        await audit(env, companyId, user, "ROUTE", "agent-task", null, { role: routed.role, decision: routed.decision }, requestId);
+        return json(routed);
+      }
       if (path === "/api/v1/dashboard/summary") {
         const one = async (sql: string) => { const r: any = await env.DB.prepare(sql).bind(companyId).first(); return r?.n || 0; };
         const month = now().slice(0, 7);
