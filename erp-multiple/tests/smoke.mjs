@@ -122,6 +122,11 @@ console.log(`${paidOnce ? "PASS" : "FAIL"} cobro aplicado una sola vez`); paidOn
 const healthRes = await raw("/api/health");
 const ridOk = !!healthRes.headers.get("x-request-id");
 console.log(`${ridOk ? "PASS" : "FAIL"} header x-request-id presente`); ridOk ? pass++ : fail++;
+// Codex 2026-12-13: x-request-id debe ser distinto en cada respuesta
+const healthRes2 = await raw("/api/health");
+const rid1 = healthRes.headers.get("x-request-id"), rid2 = healthRes2.headers.get("x-request-id");
+const ridUnique = !!rid1?.trim() && !!rid2?.trim() && rid1 !== rid2;
+console.log(`${ridUnique ? "PASS" : "FAIL"} x-request-id distinto por respuesta`); ridUnique ? pass++ : fail++;
 const auditList = await call("/api/v1/audit");
 const auditRid = auditList.items.some(x => x.request_id);
 console.log(`${auditRid ? "PASS" : "FAIL"} auditoría guarda request_id`); auditRid ? pass++ : fail++;
